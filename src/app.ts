@@ -10,6 +10,7 @@ import { notFound } from "./middleware/notFound.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { apiLimiter } from "./middleware/rateLimit.js";
 import { shareRoutes } from "./routes/share.js";
+import { legalRoutes } from "./routes/legal.js";
 
 /**
  * Decide whether a request's Origin is allowed. Requests with no Origin header
@@ -58,6 +59,10 @@ export function createApp(catalog: CatalogService = new CatalogService(env)): Ex
   // On Vercel, files in public/ are served from the CDN (express.static is ignored).
   const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "../public");
   app.use(express.static(publicDir));
+
+  // Privacy Policy / Terms of Use / Support — linked from the app and from
+  // App Store Connect.
+  app.use(legalRoutes());
 
   app.use("/api", apiLimiter, apiRoutes(catalog));
   // Shared artwork links + Universal Links file (outside /api: these URLs

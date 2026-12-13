@@ -80,6 +80,7 @@ Outside `/api`:
 |---|---|---|
 | GET | `/share/:id` | Shareable artwork page: picture preview for WhatsApp/iMessage, then forwards to the web app |
 | GET | `/.well-known/apple-app-site-association` | Lets the iPhone app open `/share/*` links (needs `APPLE_TEAM_ID`) |
+| GET | `/privacy`, `/terms`, `/support` | Privacy Policy, Terms of Use and Support pages (`public/legal/`). The app links here, and these are the URLs in App Store Connect — keep them in step with `museum-app/src/lib/terms.ts` |
 
 "User" means a Supabase access token in `Authorization: Bearer …`. "Admin" also requires `profiles.role = 'admin'`.
 

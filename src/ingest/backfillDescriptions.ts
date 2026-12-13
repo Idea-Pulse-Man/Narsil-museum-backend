@@ -134,6 +134,9 @@ async function main(): Promise<void> {
     `Backfill descriptions${DRY_RUN ? " (DRY RUN — nothing will be written)" : ""}`,
   );
 
+  // Museum rows only. Member uploads (`created_by` set) and member artist
+  // profiles (`user_id` set) are the members' own words: they are never sent
+  // to OpenAI and never rewritten (App Review 5.1.2(i), privacy policy).
   console.log("1/3 Loading catalog rows…");
   const artworks = await fetchAll<ArtworkRow>((from, to) =>
     client
@@ -141,11 +144,17 @@ async function main(): Promise<void> {
       .select(
         "id, title, description, ai_description, medium, year, source, tags, artist_id, empire",
       )
+      .is("created_by", null)
       .order("id")
       .range(from, to),
   );
   const artists = await fetchAll<ArtistRow>((from, to) =>
-    client.from("artists").select("id, name, initials").order("id").range(from, to),
+    client
+      .from("artists")
+      .select("id, name, initials")
+      .is("user_id", null)
+      .order("id")
+      .range(from, to),
   );
   console.log(`     ${artworks.length} artworks, ${artists.length} artists`);
 

@@ -17,6 +17,7 @@ import type { CatalogService } from "../museum/catalog.js";
 import { getArtworkFromSupabase } from "../museum/supabaseArtwork.js";
 import { downloadImageUrl } from "../utils/imageDownload.js";
 import { HttpError } from "../utils/httpError.js";
+import { cleanReceiptEmail } from "../utils/email.js";
 import { supabaseAdmin } from "./supabaseAdmin.js";
 import { getStripe } from "./stripe.js";
 import {
@@ -46,6 +47,12 @@ export interface CheckoutInput {
   addressId: string;
   /** "canvas" (default — older app builds don't send it) or "poster". */
   product?: string;
+  /**
+   * Where Stripe sends the receipt when the buyer has no account email — a
+   * guest checking out without signing up (App Review 5.1.1(v): buying must
+   * not require registration). Ignored when the account has an email.
+   */
+  receiptEmail?: string;
 }
 
 export interface CheckoutIntent {
@@ -186,7 +193,9 @@ export async function createCheckout(
     throw new HttpError(400, `This artwork isn't available as a ${product}.`);
   }
   const address = await loadAddress(input.addressId, user.id);
-  buildRecipient(address, user.email); // validate deliverability before paying
+  // Guests have no account email; they may give one just for the receipt.
+  const receiptEmail = user.email ?? cleanReceiptEmail(input.receiptEmail);
+  buildRecipient(address, receiptEmail); // validate deliverability before paying
   await resolveVariantId(size, product); // validate the Printful variant exists
 
   const listPrice = priceForSize(artwork.id, size, product, artwork.origin);
@@ -236,7 +245,7 @@ export async function createCheckout(
       description:
         `Narsil ${product} — ${artwork.title} (${size})` +
         (discountPct ? ` — Pro ${discountPct}% off` : ""),
-      ...(user.email ? { receipt_email: user.email } : {}),
+      ...(receiptEmail ? { receipt_email: receiptEmail } : {}),
       metadata: {
         order_id: order.id,
         artwork_id: artwork.id,
