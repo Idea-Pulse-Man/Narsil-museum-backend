@@ -1,5 +1,6 @@
 /**
- * Canvas checkout routes (all require a signed-in Supabase user).
+ * Canvas checkout routes. All need a Supabase session — which every app user
+ * has: guests get an anonymous one, so they can order without registering.
  *
  *   POST /api/checkout/payment-intent        — price the order server-side,
  *     create the pending canvas_orders row + Stripe PaymentIntent, return the
@@ -20,15 +21,18 @@ import {
 
 export function checkoutRoutes(catalog: CatalogService): Router {
   const router = Router();
-  router.use(requireUserFor("Sign in to order a print."));
+  // Only reached without any session (e.g. offline at launch) — guests have one.
+  router.use(requireUserFor("Couldn't start checkout. Close and reopen Narsil, then try again."));
 
   router.post("/payment-intent", async (req, res, next) => {
     try {
-      const { artworkId, size, addressId, product } = (req.body ?? {}) as {
+      const { artworkId, size, addressId, product, receiptEmail } = (req.body ??
+        {}) as {
         artworkId?: string;
         size?: string;
         addressId?: string;
         product?: string;
+        receiptEmail?: string;
       };
       if (!artworkId || !size || !addressId) {
         res.status(400).json({
@@ -42,6 +46,7 @@ export function checkoutRoutes(catalog: CatalogService): Router {
         size,
         addressId,
         product,
+        receiptEmail,
       });
       res.json(intent);
     } catch (err) {
