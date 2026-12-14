@@ -192,7 +192,7 @@ export function buildRecipient(
   // Canvas prints ship inside the US only: prices absorb US shipping, and
   // overseas postage and card fees would eat the margin.
   if (countryCode !== "US") {
-    throw new HttpError(400, "Canvas prints ship to US addresses only.");
+    throw new HttpError(400, "Prints ship to US addresses only.");
   }
 
   const stateCode = toStateCode(address.region ?? "", countryCode);

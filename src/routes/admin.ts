@@ -30,6 +30,7 @@ import { listPrintfulDrafts } from "../services/printful.js";
 import { listRuns, previewStyle, rebuildDailyEdition, startGeneration } from "../quiz/generate.js";
 import { describeStyles } from "../quiz/styles/index.js";
 import type { StyleSettings } from "../quiz/types.js";
+import { museumSourceIdFromArtworkId } from "../museum/museumSource.js";
 
 export function adminRoutes(catalog: CatalogService): Router {
   const router = Router();
@@ -83,10 +84,13 @@ export function adminRoutes(catalog: CatalogService): Router {
         return;
       }
 
-      const [artworks, artists] = await Promise.all([
+      const [allArtworks, artists] = await Promise.all([
         catalog.listArtworks(),
         catalog.listArtists(),
       ]);
+      // Museum works only: member uploads are the members' own words and are
+      // never sent to OpenAI (privacy policy; App Review 5.1.2(i)).
+      const artworks = allArtworks.filter((a) => museumSourceIdFromArtworkId(a.id));
 
       const questions = await generateQuizQuestions(
         {

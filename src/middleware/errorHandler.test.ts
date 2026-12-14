@@ -48,4 +48,15 @@ describe("errorHandler", () => {
     expect(pub.body.message).not.toContain("canvas_orders");
     expect(run(internal, "/api/admin").body.message).toContain("canvas_orders");
   });
+
+  it("hides a 5xx HttpError's text on public routes but keeps its status", () => {
+    const upstream = new HttpError(502, "Address lookup failed: permission denied for table addresses");
+    const pub = run(upstream);
+    expect(pub.statusCode).toBe(502);
+    expect(pub.body.message).not.toContain("addresses");
+    const unset = run(new HttpError(503, "Printful is not configured (PRINTFUL_API_KEY)."));
+    expect(unset.statusCode).toBe(503);
+    expect(unset.body.message).not.toContain("PRINTFUL");
+    expect(run(upstream, "/api/admin").body.message).toContain("permission denied");
+  });
 });

@@ -35,39 +35,108 @@ export function extForType(type: string): string {
 }
 
 /**
- * Width of the free-tier download. The paid tier gets the original.
+ * Longest edge of the free-tier download. The paid tier gets the original.
  *
  * 2000px is a real photo — fine for a phone wallpaper, a social post or a
  * 6×8" print — while leaving a visible gap to the master, which for most
- * museum scans is 3000–6000px wide.
+ * museum scans is 3000–6000px. The free tier is never enlarged: a master
+ * that already fits is served as it is (and the app then offers no Master
+ * File, since it would be the same picture).
  */
 export const STANDARD_DOWNLOAD_WIDTH = 2000;
+
+/** Pixel size of an artwork's master image, when the catalogue knows it. */
+export interface ImageDimensions {
+  width: number;
+  height: number;
+}
 
 /** IIIF size segment in `{base}/{id}/{region}/{size}/{rotation}/{quality}.{fmt}`. */
 const IIIF_PATH = /\/full\/(max|full|\d+,|,\d+|!\d+,\d+|pct:[\d.]+)\/(\d+)\//;
 
 /**
- * Resolve the image URL for a download at a given width.
+ * The museum's full-size original for a stored web-copy URL, or null when the
+ * URL already is the original (or its source has nothing larger).
+ *
+ * Ingest stores each museum's ready-made web copy, because that is what the
+ * feed shows. For two sources that copy is small:
+ *
+ *   · The Met    `/CRDImages/<dept>/web-large/<file>`  ≈ 500–1000 px
+ *                → `/CRDImages/<dept>/original/<file>`  (the master scan)
+ *   · Cleveland  `<accession>_web.jpg`                  ≈ 900 px
+ *                → `<accession>_print.jpg`               (≈ 3400 px, CMA's
+ *                                                         largest JPEG)
+ *
+ * Without this, a Met or Cleveland "Master File" was the web copy: smaller
+ * than the free Standard download, which only upscaled it.
+ */
+export function museumOriginalUrl(src: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(src);
+  } catch {
+    return null;
+  }
+  if (url.hostname === "images.metmuseum.org" && url.pathname.includes("/web-large/")) {
+    url.pathname = url.pathname.replace("/web-large/", "/original/");
+    return url.toString();
+  }
+  if (url.hostname === "openaccess-cdn.clevelandart.org" && /_web\.jpg$/i.test(url.pathname)) {
+    url.pathname = url.pathname.replace(/_web\.jpg$/i, "_print.jpg");
+    return url.toString();
+  }
+  return null;
+}
+
+/**
+ * URLs to try for one download, best first: built from the museum's original
+ * when we know where it is, then from the stored URL as a fallback (an
+ * original that has moved or was never published must not break the
+ * download). Duplicates are removed.
+ */
+export function downloadCandidates(
+  src: string,
+  publicBaseUrl: string,
+  edge: number | null,
+  dims?: ImageDimensions,
+): string[] {
+  const original = museumOriginalUrl(src);
+  const urls = [
+    ...(original ? [downloadImageUrl(original, publicBaseUrl, edge, dims)] : []),
+    downloadImageUrl(src, publicBaseUrl, edge, dims),
+  ];
+  return [...new Set(urls)];
+}
+
+/**
+ * Resolve the image URL for a download whose longest edge is at most `edge`
+ * pixels.
  *
  * Every image family in the catalogue can be resized by URL alone, so neither
  * tier costs us any image processing — the upstream does the work:
  *
  *   · our IIIF proxy      → `?w=` / `?full=1`   (routes/image.ts)
- *   · a direct IIIF URL   → rewrite the size segment
+ *   · a direct IIIF URL   → rewrite the size segment (`h` for portrait
+ *                           masters of known size, so the long edge is capped)
  *   · Wikimedia Commons   → `?width=`
- *   · wsrv.nl             → `&w=`
+ *   · wsrv.nl             → `&w=&h=` (fit inside, never enlarged)
  *   · raw S3 / Flickr     → no width parameter of their own, so the standard
  *                           tier is routed through wsrv.nl (already used by the
  *                           frontend grid) and the paid tier gets the original
  *
- * `width = null` means "largest available".
+ * `edge = null` means "largest available". When the master's size is known
+ * and already fits inside `edge`, the original is returned unchanged: the
+ * free tier never upscales.
  */
 export function downloadImageUrl(
   src: string,
   publicBaseUrl: string,
-  width: number | null,
+  edge: number | null,
+  dims?: ImageDimensions,
 ): string {
   if (!src) return src;
+  const width =
+    edge && dims && Math.max(dims.width, dims.height) <= edge ? null : edge;
 
   // Our own IIIF proxy — it already understands both tiers.
   const proxyPath = src.startsWith("/api/")
@@ -87,7 +156,7 @@ export function downloadImageUrl(
     try {
       const original = new URL(src).searchParams.get("url");
       if (original) {
-        return downloadImageUrl(decodeURIComponent(original), publicBaseUrl, width);
+        return downloadImageUrl(decodeURIComponent(original), publicBaseUrl, width, dims);
       }
     } catch {
       /* fall through */
@@ -101,17 +170,22 @@ export function downloadImageUrl(
     return `${bare}${bare.includes("?") ? "&" : "?"}width=${width}`;
   }
 
-  // A direct IIIF Image API URL — rewrite the size segment in place.
+  // A direct IIIF Image API URL — rewrite the size segment in place. `w,` and
+  // `,h` are both IIIF level 1, so every server in the catalogue takes them.
   if (IIIF_PATH.test(src)) {
-    return src.replace(IIIF_PATH, (_m, _size, rotation) =>
-      width ? `/full/${width},/${rotation}/` : `/full/max/${rotation}/`,
-    );
+    const size = !width
+      ? "max"
+      : dims && dims.height > dims.width
+        ? `,${width}`
+        : `${width},`;
+    return src.replace(IIIF_PATH, (_m, _size, rotation) => `/full/${size}/${rotation}/`);
   }
 
-  // Raw S3 / Flickr CDN — no native resize. Full size is the original; the
-  // standard tier borrows wsrv.nl, which the frontend grid already relies on.
+  // Raw S3 / Flickr / museum CDN — no native resize. Full size is the
+  // original; the standard tier borrows wsrv.nl, which the frontend grid
+  // already relies on. `w`+`h` fit the long edge; `we` never enlarges.
   if (!width) return src;
-  return `https://wsrv.nl/?url=${encodeURIComponent(src)}&w=${width}&output=jpg&q=85`;
+  return `https://wsrv.nl/?url=${encodeURIComponent(src)}&w=${width}&h=${width}&we&output=jpg&q=85`;
 }
 
 /**
@@ -141,6 +215,30 @@ export function fullResImageUrl(src: string, publicBaseUrl: string): string {
   }
 
   return src;
+}
+
+/**
+ * The first candidate URL that really serves an image — for handing a URL to
+ * someone else to fetch (Printful's print file), where a dead link would fail
+ * the order on their side. Opens each candidate and cancels the body once the
+ * headers prove it's an image. Throws the last error when none works.
+ */
+export async function firstReachableImage(
+  candidates: string[],
+  trustedOrigin?: string,
+  timeoutMs = 20_000,
+): Promise<string> {
+  let lastError: unknown = new Error("No image URL to try");
+  for (const url of candidates) {
+    try {
+      const { response } = await openImageResponse(url, timeoutMs, trustedOrigin);
+      void response.body?.cancel().catch(() => {});
+      return url;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError;
 }
 
 /** Fetch image bytes server-side (no browser CORS restrictions). */

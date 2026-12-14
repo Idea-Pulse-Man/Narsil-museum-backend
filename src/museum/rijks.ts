@@ -262,6 +262,21 @@ export class RijksSource implements MuseumSource {
    * Resolve one object PID through its three Linked Art documents. Returns
    * null when the work has no public-domain image (or no image at all).
    */
+  /**
+   * The IIIF image URL (at this source's ingest width) of one object, looked
+   * up by object number ("SK-A-4259"). Null when the object can't be found
+   * or its image isn't marked public domain. Used by `backfill:sources`.
+   */
+  async imageUrlForObjectNumber(objectNumber: string): Promise<string | null> {
+    const res = await fetchJsonRetry<LaSearchPage>(
+      `${this.apiBaseUrl}/search/collection?objectNumber=${encodeURIComponent(objectNumber)}`,
+    );
+    const pid = (res.orderedItems ?? []).map((item) => item.id).find(Boolean);
+    if (!pid) return null;
+    const work = await this.resolveWork(pid);
+    return work?.imageUrl ?? null;
+  }
+
   private async resolveWork(pid: string): Promise<RijksWork | null> {
     const obj = await fetchJsonRetry<LaObject>(pid, { headers: JSON_LD_HEADERS });
 

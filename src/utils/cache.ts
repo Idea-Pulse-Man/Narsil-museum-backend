@@ -1,10 +1,13 @@
 /**
- * A tiny single-value cache with TTL and in-flight de-duplication.
+ * A tiny single-value cache with TTL, stale-while-revalidate and in-flight
+ * de-duplication.
  *
- * The catalog is expensive to build (dozens of upstream museum API calls), so
- * we build it once and reuse it until the TTL expires. Concurrent requests that
- * arrive during a (re)build share the same promise instead of stampeding the
- * upstream API.
+ * The catalog is expensive to build (~19k rows from Supabase, 10+ seconds
+ * cold), so it is built once and reused. Only the very FIRST load is awaited.
+ * After that, an expired value is still returned at once while a single
+ * background refresh replaces it; requests never wait for a rebuild, and a
+ * refresh that fails keeps serving the last good copy instead of failing
+ * every request behind it.
  */
 export class TtlCache<T> {
   private value: T | null = null;
@@ -14,16 +17,29 @@ export class TtlCache<T> {
   constructor(
     private readonly ttlMs: number,
     private readonly loader: () => Promise<T>,
+    /** After a failed background refresh, wait this long before retrying. */
+    private readonly retryMs = 60_000,
   ) {}
 
-  /** Return the cached value, refreshing it if missing or stale. */
+  /** Return the cached value; refresh it in the background once stale. */
   async get(): Promise<T> {
-    const now = Date.now();
-    if (this.value !== null && now < this.expiresAt) {
-      return this.value;
+    if (this.value === null) return this.load();
+    if (Date.now() >= this.expiresAt && !this.inflight) {
+      this.load().catch((err: unknown) => {
+        // Keep the last good value; try again a little later.
+        this.expiresAt = Date.now() + this.retryMs;
+        console.warn(
+          `[cache] background refresh failed, serving the previous copy: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      });
     }
-    if (this.inflight) return this.inflight;
+    return this.value;
+  }
 
+  private load(): Promise<T> {
+    if (this.inflight) return this.inflight;
     this.inflight = this.loader()
       .then((result) => {
         this.value = result;
@@ -33,13 +49,14 @@ export class TtlCache<T> {
       .finally(() => {
         this.inflight = null;
       });
-
     return this.inflight;
   }
 
-  /** Drop the cached value so the next `get()` rebuilds. */
+  /**
+   * Mark the value stale so the next `get()` starts a rebuild. The current
+   * copy keeps being served until the rebuild lands.
+   */
   clear(): void {
-    this.value = null;
     this.expiresAt = 0;
   }
 }

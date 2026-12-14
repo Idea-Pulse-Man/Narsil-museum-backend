@@ -197,6 +197,8 @@ export async function loadQuizCatalog(
       .from("artworks")
       .select(ARTWORK_COLUMNS)
       .not("image_url", "is", null)
+      // Museum works only — member uploads never go to OpenAI (privacy policy).
+      .is("created_by", null)
       .or("hidden.is.null,hidden.eq.false")
       .order("id")
       .range(from, from + page - 1);
