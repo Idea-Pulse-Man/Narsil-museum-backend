@@ -6,6 +6,7 @@ import { env } from "./config/env.js";
 import app from "./app.js";
 import { logServerError } from "./services/telemetry.js";
 import { appleConfigProblems } from "./services/appleStore.js";
+import { stripeConfigProblems } from "./services/checkout.js";
 
 async function start(): Promise<void> {
   const server = app.listen(env.port, () => {
@@ -14,6 +15,14 @@ async function start(): Promise<void> {
     console.log(`  App Store: ${env.apple.environment} (falls back to Sandbox)`);
     for (const problem of appleConfigProblems()) {
       console.error(`  [apple] CONFIG PROBLEM: ${problem}`);
+    }
+    const stripeMode = /_live_/.test(env.stripe.secretKey) ? "LIVE" : /_test_/.test(env.stripe.secretKey) ? "TEST" : "not set";
+    console.log(
+      `  Stripe: ${stripeMode}` +
+        (env.stripe.publishableKey ? " (publishable key served to the app)" : " (app uses its built-in key)"),
+    );
+    for (const problem of stripeConfigProblems()) {
+      console.error(`  [stripe] CONFIG PROBLEM: ${problem}`);
     }
   });
 

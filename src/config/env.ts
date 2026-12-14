@@ -278,6 +278,13 @@ export const env = {
     secretKey: process.env.STRIPE_SECRET_KEY ?? "",
     /** Signing secret (whsec_…) for the /api/stripe/webhook endpoint. */
     webhookSecret: process.env.STRIPE_WEBHOOK_SECRET ?? "",
+    /**
+     * Publishable key (pk_test_… / pk_live_…) of the SAME account and mode as
+     * `secretKey`. Sent to the app with every PaymentIntent, so switching
+     * test ↔ live is an .env change here, not a new app build. When unset the
+     * app falls back to the key baked into its build.
+     */
+    publishableKey: (process.env.STRIPE_PUBLISHABLE_KEY ?? "").trim(),
   },
 
   printful: {

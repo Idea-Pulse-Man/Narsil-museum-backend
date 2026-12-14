@@ -67,6 +67,12 @@ export interface CheckoutIntent {
   listPrice: number;
   /** Always 0. Canvas is full price for everyone. */
   discountPct: number;
+  /**
+   * Stripe publishable key matching the secret key that created this
+   * PaymentIntent (STRIPE_PUBLISHABLE_KEY). Absent when unset; the app then
+   * uses the key from its build.
+   */
+  publishableKey?: string;
 }
 
 interface OrderRow {
@@ -299,7 +305,28 @@ export async function createCheckout(
     price,
     listPrice,
     discountPct,
+    ...(env.stripe.publishableKey ? { publishableKey: env.stripe.publishableKey } : {}),
   };
+}
+
+/**
+ * Stripe keys that can't work together, reported once at boot (pm2 logs).
+ * A live secret key with a test publishable key (or the reverse) makes every
+ * payment sheet fail.
+ */
+export function stripeConfigProblems(): string[] {
+  const { secretKey, publishableKey } = env.stripe;
+  if (!secretKey || !publishableKey) return [];
+  const mode = (key: string) => (/_live_/.test(key) ? "live" : /_test_/.test(key) ? "test" : "?");
+  if (!publishableKey.startsWith("pk_")) {
+    return ["STRIPE_PUBLISHABLE_KEY must start with pk_ (it's the publishable key, not the secret)."];
+  }
+  return mode(secretKey) === mode(publishableKey)
+    ? []
+    : [
+        `STRIPE_SECRET_KEY is ${mode(secretKey)} but STRIPE_PUBLISHABLE_KEY is ` +
+          `${mode(publishableKey)}: every payment will fail. Use keys of the same mode.`,
+      ];
 }
 
 export interface OrderStatus {
