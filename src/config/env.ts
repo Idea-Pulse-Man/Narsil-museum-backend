@@ -179,13 +179,13 @@ export const env = {
   ).replace(/\/$/, ""),
 
   /**
-   * The public web app — where shared artwork links (`/share/:id`) send
-   * people who don't have the iPhone app.
+   * A public web app that shared artwork links (`/share/:id`) forward people
+   * to who don't have the iPhone app. Empty (the default) = no web app: the
+   * share page itself is the destination, with the App Store link. (The old
+   * default, narsil-app-frontend.vercel.app, is disabled — HTTP 402 — so
+   * forwarding there showed every visitor an error page.)
    */
-  webAppUrl: (process.env.WEB_APP_URL ?? "https://narsil-app-frontend.vercel.app").replace(
-    /\/$/,
-    "",
-  ),
+  webAppUrl: (process.env.WEB_APP_URL ?? "").trim().replace(/\/$/, ""),
 
   /**
    * Apple Push Notification service (iPhone notifications). A .p8 key with

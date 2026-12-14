@@ -4,6 +4,8 @@ import { logServerError } from "../services/telemetry.js";
 
 /** Shown for failures that aren't an HttpError, whose raw text stays in the logs. */
 const GENERIC_UPSTREAM_MESSAGE = "Something went wrong on our side — please try again.";
+/** Shown for a 503 (a service that is switched off or not set up). */
+const UNAVAILABLE_MESSAGE = "This isn't available right now — please try again later.";
 
 /**
  * A 4xx status set by middleware we don't own — body-parser's malformed JSON
@@ -45,11 +47,19 @@ export function errorHandler(
   if (res.headersSent) return;
   // Admin routes run behind requireAdmin, and their setup hints ("run
   // supabase/quiz-engine.sql?") live in these messages — keep them there.
-  const exposed =
-    err instanceof HttpError || req.baseUrl.startsWith("/api/admin")
-      ? message
-      : status < 500
-        ? "The request could not be read."
+  // Everyone else sees a 4xx HttpError's own message (it is written for
+  // them: "Prints ship to US addresses only."), but never a 5xx's: those
+  // carry Supabase, Printful, Stripe or config text ("Address lookup failed:
+  // relation …", "Printful is not configured (PRINTFUL_API_KEY)").
+  const isAdminRoute = req.baseUrl.startsWith("/api/admin");
+  const exposed = isAdminRoute
+    ? message
+    : status < 500
+      ? err instanceof HttpError
+        ? message
+        : "The request could not be read."
+      : status === 503
+        ? UNAVAILABLE_MESSAGE
         : GENERIC_UPSTREAM_MESSAGE;
   res.status(status).json({
     error: status === 502 ? "Upstream Error" : "Request Failed",

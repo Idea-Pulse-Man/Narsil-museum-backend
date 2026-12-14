@@ -66,8 +66,22 @@ export class CatalogService {
     return (await this.get()).artists;
   }
 
+  /**
+   * One artwork from the cached catalog. Returns undefined (rather than
+   * throwing) when the catalog can't be loaded at all, so callers fall back
+   * to their single-row Supabase lookup instead of failing the request.
+   */
   async getArtwork(id: string): Promise<Artwork | undefined> {
-    return (await this.get()).artworkById.get(id);
+    try {
+      return (await this.get()).artworkById.get(id);
+    } catch (err) {
+      console.warn(
+        `[catalog] unavailable, falling back to a single-row lookup: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return undefined;
+    }
   }
 
   async getArtist(id: string): Promise<Artist | undefined> {

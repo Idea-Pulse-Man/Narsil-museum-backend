@@ -8,8 +8,9 @@ import { env } from "../config/env.js";
 import { maybeUser, optionalUser } from "../middleware/auth.js";
 import { downloadLimiter } from "../middleware/rateLimit.js";
 import { isSubscriber } from "../services/subscriptions.js";
+import { museumSourceIdFromArtworkId } from "../museum/museumSource.js";
 import {
-  downloadImageUrl,
+  downloadCandidates,
   extForType,
   openImageResponse,
   slugifyFilename,
@@ -81,11 +82,21 @@ export function artworkRoutes(catalog: CatalogService): Router {
       }
 
       if (wantsHigh) {
+        // A museum work whose original was never recorded only has the
+        // ~600-900px staged copy; selling that as the Master File would be
+        // selling a thumbnail. The app hides the option for these works too.
+        if (museumSourceIdFromArtworkId(artwork.id) && !artwork.sourceImage) {
+          res.status(409).json({
+            error: "Conflict",
+            message: "The Master File for this work isn't available yet. The Standard download is.",
+          });
+          return;
+        }
         const user = maybeUser(req);
         if (!user || !(await isSubscriber(user.id))) {
           res.status(402).json({
             error: "Payment Required",
-            message: "High-resolution downloads are a Narsil Pro feature.",
+            message: "Master File downloads are part of The Explorer's Guild.",
           });
           return;
         }
@@ -93,19 +104,40 @@ export function artworkRoutes(catalog: CatalogService): Router {
 
       // Resolve from the museum's own URL — `artwork.image` is the 843px staged
       // copy, so serving it as "high resolution" would be a lie and asking
-      // wsrv.nl for 2000px would just upscale it.
-      const width = wantsHigh ? null : STANDARD_DOWNLOAD_WIDTH;
-      const imageUrl = downloadImageUrl(
+      // wsrv.nl for 2000px would just upscale it. For the Met and Cleveland
+      // the stored URL is itself a web copy, so both tiers start from the
+      // museum's original and fall back to the stored URL if that fails.
+      const dims =
+        artwork.imageWidth && artwork.imageHeight
+          ? { width: artwork.imageWidth, height: artwork.imageHeight }
+          : undefined;
+      const candidates = downloadCandidates(
         artwork.sourceImage ?? artwork.image,
         env.publicBaseUrl,
-        width,
+        wantsHigh ? null : STANDARD_DOWNLOAD_WIDTH,
+        dims,
       );
-      // High-res masters can be slow to open; standard is usually quick.
-      const { response, contentType } = await openImageResponse(
-        imageUrl,
-        wantsHigh ? 120_000 : 45_000,
-        env.publicBaseUrl,
-      );
+      // Waiting for the upstream's first byte. CloudFront gives up on us after
+      // 30 s without a byte, so a museum original that hangs must give way to
+      // the stored-copy fallback well before that, or the app only ever sees
+      // CloudFront's 504. Once bytes flow, the body streams without a limit.
+      const timeoutFor = (i: number) => (i < candidates.length - 1 ? 12_000 : 15_000);
+      let opened: Awaited<ReturnType<typeof openImageResponse>> | null = null;
+      let lastError: unknown = null;
+      for (const [i, url] of candidates.entries()) {
+        try {
+          opened = await openImageResponse(url, timeoutFor(i), env.publicBaseUrl);
+          break;
+        } catch (err) {
+          lastError = err;
+          if (i < candidates.length - 1) {
+            const reason = err instanceof Error ? err.message : String(err);
+            console.warn(`[download] ${id}: original unavailable (${reason}), using the stored image`);
+          }
+        }
+      }
+      if (!opened) throw lastError;
+      const { response, contentType } = opened;
       const ext = extForType(contentType);
       const filename =
         `${slugifyFilename(artwork.title)}` +

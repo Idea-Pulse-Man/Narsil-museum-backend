@@ -86,6 +86,30 @@ export function appleConfigured(): boolean {
   return Boolean(privateKey && keyId && issuerId && bundleId);
 }
 
+/**
+ * Configuration problems that would make EVERY purchase fail, reported once
+ * at boot so they show up in `pm2 logs` instead of as a broken paywall.
+ * Apple's library refuses to build a Production verifier without the numeric
+ * App Apple ID, so with APPLE_ENVIRONMENT=Production and no
+ * APPLE_APP_APPLE_ID every verify call would answer 500.
+ */
+export function appleConfigProblems(): string[] {
+  if (!appleConfigured()) return [];
+  const problems: string[] = [];
+  if (env.apple.environment === "Production" && !env.apple.appAppleId) {
+    problems.push(
+      "APPLE_ENVIRONMENT is Production but APPLE_APP_APPLE_ID is unset: " +
+        "every subscription purchase will fail verification.",
+    );
+  }
+  try {
+    loadRootCAs();
+  } catch (err) {
+    problems.push(err instanceof Error ? err.message : String(err));
+  }
+  return problems;
+}
+
 type AppleEnv = EntitlementSnapshot["environment"];
 
 /** Environments to try, in order. See the header for why Production falls back. */
@@ -96,10 +120,19 @@ function environments(): AppleEnv[] {
 const toLibraryEnv = (e: AppleEnv): Environment =>
   e === "Sandbox" ? Environment.SANDBOX : Environment.PRODUCTION;
 
-/** True when Apple's library rejected a payload only for its environment. */
+/**
+ * True when Apple's library rejected a payload for a reason the next
+ * environment's verifier might not share. INVALID_ENVIRONMENT is the obvious
+ * one. INVALID_APP_IDENTIFIER also counts: Apple leaves `appAppleId` out of
+ * Sandbox notifications, so the Production verifier (which requires it)
+ * rejects every Sandbox notification with that status rather than with
+ * INVALID_ENVIRONMENT. The Sandbox verifier still checks the signature chain,
+ * the bundle id and the environment, so nothing is accepted that shouldn't be.
+ */
 const isWrongEnvironment = (err: unknown): boolean =>
   err instanceof VerificationException &&
-  err.status === VerificationStatus.INVALID_ENVIRONMENT;
+  (err.status === VerificationStatus.INVALID_ENVIRONMENT ||
+    err.status === VerificationStatus.INVALID_APP_IDENTIFIER);
 
 /** Any signature / identity failure — the caller's data, not our outage. */
 export function isVerificationError(err: unknown): boolean {
@@ -272,16 +305,32 @@ export async function resolveEntitlement(
       const tx = await verifier.verifyAndDecodeTransaction(item.signedTransactionInfo);
 
       let autoRenew = false;
+      let graceUntilMs: number | null = null;
       if (item.signedRenewalInfo) {
         const renewal = await verifier.verifyAndDecodeRenewalInfo(item.signedRenewalInfo);
         autoRenew = renewal.autoRenewStatus === 1;
+        graceUntilMs = renewal.gracePeriodExpiresDate
+          ? Number(renewal.gracePeriodExpiresDate)
+          : null;
+      }
+
+      // During a billing grace period Apple's `expiresDate` is already in the
+      // past, but the subscriber keeps access until the grace period ends.
+      // Entitlement is bounded by `expires_at`, so store the later of the two.
+      let expiresAtMs = tx.expiresDate ? Number(tx.expiresDate) : null;
+      if (
+        Number(item.status) === APPLE_STATUS.GRACE_PERIOD &&
+        graceUntilMs !== null &&
+        graceUntilMs > (expiresAtMs ?? 0)
+      ) {
+        expiresAtMs = graceUntilMs;
       }
 
       return {
         originalTransactionId,
         productId: tx.productId ?? "",
         status: mapStatus(Number(item.status)),
-        expiresAtMs: tx.expiresDate ? Number(tx.expiresDate) : null,
+        expiresAtMs,
         autoRenew,
         environment,
       };

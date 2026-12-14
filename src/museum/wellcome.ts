@@ -157,6 +157,10 @@ export class WellcomeSource implements MuseumSource {
         `?pageSize=${PAGE_SIZE}&page=${page}` +
         `&workType=k` +
         `&items.locations.locationType=iiif-image` +
+        // Public-domain images only. Without this the ingest also took works
+        // that are in copyright, CC BY (attribution the app doesn't show) or
+        // CC BY-NC (non-commercial), and labelled them all public domain.
+        `&items.locations.license=pdm` +
         `&include=${encodeURIComponent(INCLUDES)}`;
 
       const res = await fetchJson<WcResultList<WcWork>>(url);

@@ -5,11 +5,16 @@
 import { env } from "./config/env.js";
 import app from "./app.js";
 import { logServerError } from "./services/telemetry.js";
+import { appleConfigProblems } from "./services/appleStore.js";
 
 async function start(): Promise<void> {
   const server = app.listen(env.port, () => {
     console.log(`narsil-museum-backend listening on http://localhost:${env.port}`);
     console.log(`  catalog: Supabase (ingested from ${env.museum.sources.join(", ")})`);
+    console.log(`  App Store: ${env.apple.environment} (falls back to Sandbox)`);
+    for (const problem of appleConfigProblems()) {
+      console.error(`  [apple] CONFIG PROBLEM: ${problem}`);
+    }
   });
 
   const shutdown = (signal: string) => {

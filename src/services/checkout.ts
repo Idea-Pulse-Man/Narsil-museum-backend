@@ -15,7 +15,8 @@ import type Stripe from "stripe";
 import { env } from "../config/env.js";
 import type { CatalogService } from "../museum/catalog.js";
 import { getArtworkFromSupabase } from "../museum/supabaseArtwork.js";
-import { downloadImageUrl } from "../utils/imageDownload.js";
+import { museumSourceIdFromArtworkId } from "../museum/museumSource.js";
+import { downloadCandidates, firstReachableImage } from "../utils/imageDownload.js";
 import { HttpError } from "../utils/httpError.js";
 import { cleanReceiptEmail } from "../utils/email.js";
 import { supabaseAdmin } from "./supabaseAdmin.js";
@@ -191,6 +192,12 @@ export async function createCheckout(
   const artwork = await loadArtwork(catalog, input.artworkId);
   if (!productAllowed(product, artwork.origin)) {
     throw new HttpError(400, `This artwork isn't available as a ${product}.`);
+  }
+  // A museum work without its recorded original only has the ~600-900px
+  // staged copy: about 25 DPI on a large canvas. Refuse before charging; the
+  // app hides Acquire for these works, and `backfill:sources` restores them.
+  if (museumSourceIdFromArtworkId(artwork.id) && !artwork.sourceImage) {
+    throw new HttpError(409, "This work isn't available as a print right now.");
   }
   const address = await loadAddress(input.addressId, user.id);
   // Guests have no account email; they may give one just for the receipt.
@@ -412,11 +419,13 @@ export async function finalizeOrder(
       throw new HttpError(409, "This artwork has no print image.");
     }
     // The print file must come from the museum master, not the 843px staged
-    // copy — a 24×36" canvas printed from 843px is roughly 24 DPI.
-    const imageUrl = downloadImageUrl(
-      artwork.sourceImage ?? artwork.image,
+    // copy — a 24×36" canvas printed from 843px is roughly 24 DPI. For the
+    // Met and Cleveland the stored URL is a ~500–900px web copy, so the
+    // museum's original is tried first (and checked, since Printful fetches
+    // it later and a dead link would fail the order there).
+    const imageUrl = await firstReachableImage(
+      downloadCandidates(artwork.sourceImage ?? artwork.image, env.publicBaseUrl, null),
       env.publicBaseUrl,
-      null,
     );
 
     // Printful's external_id is unique per store. If an earlier attempt got
@@ -476,6 +485,13 @@ export async function finalizeOrder(
       .update({ status: "fulfillment_failed", fulfillment_error: message })
       .eq("id", order.id);
     console.error(`[checkout] order ${order.id} fulfillment failed: ${message}`);
+    // The customer has paid; someone has to act on this. notifyAdmins never
+    // throws (it logs its own failures).
+    void notifyAdmins({
+      title: "Paid order needs attention",
+      body: `${order.size} ${productOf(order)} · $${order.price} — fulfilment failed: ${message.slice(0, 120)}`,
+      data: { type: "admin_orders" },
+    });
     throw err instanceof HttpError
       ? err
       : new HttpError(502, `Fulfillment failed: ${message}`);

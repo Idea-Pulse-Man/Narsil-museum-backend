@@ -12,6 +12,7 @@
  * post-purchase verification and App Store Server Notifications V2.
  */
 import { supabaseAdmin } from "./supabaseAdmin.js";
+import { appleConfigured, resolveEntitlement } from "./appleStore.js";
 
 export type SubscriptionStatus = "active" | "grace" | "expired" | "revoked";
 
@@ -19,7 +20,7 @@ export type SubscriptionStatus = "active" | "grace" | "expired" | "revoked";
 const ENTITLED: readonly SubscriptionStatus[] = ["active", "grace"];
 
 const COLUMNS =
-  "user_id, original_transaction_id, product_id, status, expires_at, auto_renew, environment";
+  "user_id, original_transaction_id, product_id, status, expires_at, auto_renew, environment, updated_at";
 
 interface SubscriptionRow {
   user_id: string;
@@ -29,6 +30,60 @@ interface SubscriptionRow {
   expires_at: string | null;
   auto_renew: boolean;
   environment: string;
+  updated_at: string | null;
+}
+
+/** A lapsed row is re-checked with Apple at most this often. */
+const RECHECK_AFTER_MS = 60_000;
+
+/**
+ * A row whose expiry has passed may only be missing its renewal: Apple's
+ * notification can be late or lost, and sandbox subscriptions (App Review,
+ * TestFlight) renew every few minutes. Before refusing a paid perk, ask
+ * Apple for the current status, at most once a minute per row (each check
+ * bumps `updated_at`). Any failure keeps the stored row, so this can only
+ * ever grant what Apple itself reports as live.
+ */
+async function refreshLapsed(
+  row: SubscriptionRow | null,
+): Promise<SubscriptionRow | null> {
+  if (!row || isEntitled(row) || row.status === "revoked") return row;
+  if (!appleConfigured()) return row;
+  const checkedAt = row.updated_at ? Date.parse(row.updated_at) : 0;
+  if (Date.now() - checkedAt < RECHECK_AFTER_MS) return row;
+
+  try {
+    const snapshot = await resolveEntitlement(
+      row.original_transaction_id,
+      row.environment === "Sandbox" ? "Sandbox" : "Production",
+    );
+    if (!snapshot) {
+      await updateSubscriptionByTransaction(row.original_transaction_id, {});
+      return row;
+    }
+    await updateSubscriptionByTransaction(row.original_transaction_id, {
+      status: snapshot.status,
+      expiresAtMs: snapshot.expiresAtMs,
+      autoRenew: snapshot.autoRenew,
+      productId: snapshot.productId,
+    });
+    return {
+      ...row,
+      status: snapshot.status,
+      product_id: snapshot.productId,
+      expires_at: snapshot.expiresAtMs
+        ? new Date(snapshot.expiresAtMs).toISOString()
+        : null,
+      auto_renew: snapshot.autoRenew,
+      updated_at: new Date().toISOString(),
+    };
+  } catch (err) {
+    console.warn(
+      `[subscriptions] re-check failed for ${row.original_transaction_id}: ` +
+        (err instanceof Error ? err.message : String(err)),
+    );
+    return row;
+  }
 }
 
 /** What the app is told about its own subscription. */
@@ -79,14 +134,14 @@ async function loadRow(userId: string): Promise<SubscriptionRow | null> {
 
 /** Server-side entitlement check. The only function the paid perks may call. */
 export async function isSubscriber(userId: string): Promise<boolean> {
-  return isEntitled(await loadRow(userId));
+  return isEntitled(await refreshLapsed(await loadRow(userId)));
 }
 
 /** The shape GET /api/me/subscription returns. */
 export async function getSubscription(
   userId: string,
 ): Promise<SubscriptionView> {
-  const row = await loadRow(userId);
+  const row = await refreshLapsed(await loadRow(userId));
   if (!row) return NONE;
   return {
     active: isEntitled(row),

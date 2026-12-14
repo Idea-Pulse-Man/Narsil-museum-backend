@@ -26,6 +26,8 @@
     "push:daily:prod": "node dist/src/ingest/pushDaily.js",
     "backfill:descriptions": "tsx src/ingest/backfillDescriptions.ts",
     "backfill:descriptions:prod": "node dist/src/ingest/backfillDescriptions.js",
+    "backfill:sources": "tsx src/ingest/backfillSources.ts",
+    "backfill:sources:prod": "node dist/src/ingest/backfillSources.js",
     "typecheck": "tsc -p tsconfig.test.json",
     "test": "vitest run",
     "deploy": "git pull --ff-only && npm ci && npm run build && pm2 restart narsil-backend"

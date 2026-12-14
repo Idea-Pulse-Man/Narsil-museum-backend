@@ -3,8 +3,10 @@
  *
  *   GET /share/:id — a tiny HTML page whose Open Graph / Twitter tags make
  *     WhatsApp, iMessage, Slack, X… render the painting, title and artist as
- *     a preview card. A person who taps it is sent on to the web app's
- *     `?art=<id>` deep link; on iPhone Safari also shows the App Store banner.
+ *     a preview card. With the iPhone app installed the link opens the app
+ *     (Universal Links; in Safari the Smart App Banner offers "Open"). Without
+ *     it, the page itself shows the work and links to the App Store — or, if
+ *     WEB_APP_URL is set, forwards to that web app's `?art=<id>` deep link.
  *   GET /.well-known/apple-app-site-association — lets the installed iPhone
  *     app open /share/* links directly (Universal Links). Needs APPLE_TEAM_ID
  *     and the Associated Domains capability in Xcode
@@ -74,11 +76,12 @@ function page(opts: {
   imageWidth?: number | null;
   imageHeight?: number | null;
   shareUrl: string;
-  openUrl: string;
+  /** Web app to forward to; null when there is none (this page is the end). */
+  openUrl: string | null;
 }): string {
   const t = escapeHtml(opts.title);
   const d = escapeHtml(opts.description);
-  const open = escapeHtml(opts.openUrl);
+  const open = opts.openUrl ? escapeHtml(opts.openUrl) : null;
   const appId = env.apple.appAppleId;
   const appStoreUrl = appId ? `https://apps.apple.com/app/id${appId}` : null;
   return `<!doctype html>
@@ -116,10 +119,10 @@ ${appId ? `<meta name="apple-itunes-app" content="app-id=${appId}, app-argument=
 ${opts.image ? `<img src="${escapeHtml(opts.image)}" alt="${t}">` : ""}
 <h1>${t}</h1>
 <p>${d}</p>
-<a class="btn" href="${open}">Open in Narsil</a>
-${appStoreUrl ? `<a class="btn alt" href="${appStoreUrl}">Get the iPhone app</a>` : ""}
+${open ? `<a class="btn" href="${open}">Open in Narsil</a>` : ""}
+${appStoreUrl ? `<a class="btn${open ? " alt" : ""}" href="${appStoreUrl}">Get Narsil on the App Store</a>` : ""}
 </main>
-<script>setTimeout(function(){location.replace(${JSON.stringify(opts.openUrl)})},1200);</script>
+${opts.openUrl ? `<script>setTimeout(function(){location.replace(${JSON.stringify(opts.openUrl)})},1200);</script>` : ""}
 </body>
 </html>`;
 }
@@ -130,7 +133,9 @@ export function shareRoutes(): Router {
   router.get("/share/:id", async (req, res) => {
     const id = req.params.id;
     const shareUrl = `${env.publicBaseUrl}/share/${encodeURIComponent(id)}`;
-    const openUrl = `${env.webAppUrl}/?art=${encodeURIComponent(id)}`;
+    const openUrl = env.webAppUrl
+      ? `${env.webAppUrl}/?art=${encodeURIComponent(id)}`
+      : null;
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     try {
       const found = await loadShareArtwork(id);
@@ -141,7 +146,7 @@ export function shareRoutes(): Router {
             description: "This artwork is no longer in the collection.",
             image: null,
             shareUrl,
-            openUrl: env.webAppUrl,
+            openUrl: env.webAppUrl || null,
           }),
         );
         return;
@@ -163,7 +168,19 @@ export function shareRoutes(): Router {
       );
     } catch {
       // Supabase down — still send the person somewhere useful.
-      res.redirect(302, openUrl);
+      if (openUrl) {
+        res.redirect(302, openUrl);
+        return;
+      }
+      res.status(503).send(
+        page({
+          title: "Narsil",
+          description: "This artwork couldn't be loaded right now. Please try again in a moment.",
+          image: null,
+          shareUrl,
+          openUrl: null,
+        }),
+      );
     }
   });
 
